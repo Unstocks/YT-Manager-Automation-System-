@@ -174,7 +174,24 @@ class WorkflowOrchestrator:
         # 2. Check Daily Input Folder & Validate
         detection = self.detector.evaluate_daily_batch(date_str=today_date_str)
 
-        # Pre-flight auto-harvest from Pinterest board if inbox is insufficient
+        # Pre-flight Direct Google Drive API Sync if local inbox is insufficient
+        if detection.status == "INSUFFICIENT" and getattr(self.config, "enable_drive_sync", False) and not self.mock_mode:
+            missing_count = self.config.daily_clip_count - len(detection.clips)
+            try:
+                from .drive_sync import GoogleDriveSync
+                drive_sync = GoogleDriveSync(self.config, self.auth, self.state)
+                synced = drive_sync.sync_inbox(target_count=missing_count)
+                if synced:
+                    self.state.log(
+                        None,
+                        "INFO",
+                        f"Synced {len(synced)} clip(s) from Google Drive '{self.config.drive_inbox_folder}'",
+                    )
+                    detection = self.detector.evaluate_daily_batch(date_str=today_date_str)
+            except Exception as e:
+                self.state.log(None, "WARNING", f"Google Drive sync failed: {e}")
+
+        # Pre-flight auto-harvest from Pinterest board if inbox is still insufficient
         if detection.status == "INSUFFICIENT" and self.config.pinterest_board_url:
             missing_count = self.config.daily_clip_count - len(detection.clips)
             try:
@@ -470,6 +487,23 @@ class WorkflowOrchestrator:
             )
 
             self._move_to_uploaded(video_path, batch_id)
+
+            # Archive source file on Google Drive if synced via Drive API
+            if getattr(self.config, "enable_drive_sync", False) and not self.mock_mode:
+                try:
+                    drive_file_id = self.state.get_drive_file_id_by_hash(file_hash)
+                    if drive_file_id:
+                        from .drive_sync import GoogleDriveSync
+                        drive_sync = GoogleDriveSync(self.config, self.auth, self.state)
+                        drive_sync.move_to_uploaded(drive_file_id)
+                        self.state.mark_drive_file_archived(drive_file_id)
+                        self.state.log(
+                            batch_id,
+                            "INFO",
+                            f"Archived Google Drive source file {drive_file_id} to '{self.config.drive_uploaded_folder}'",
+                        )
+                except Exception as e:
+                    self.state.log(batch_id, "WARNING", f"Google Drive archive move failed: {e}")
 
             # Clean up temp frames work directory
             if work_dir.exists():

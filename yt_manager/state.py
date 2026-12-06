@@ -89,9 +89,18 @@ class StateManager:
                 status TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS drive_synced_files (
+                drive_file_id TEXT PRIMARY KEY,
+                file_hash TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                status TEXT NOT NULL,  -- DOWNLOADED, ARCHIVED
+                synced_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_clips_batch ON clips(batch_id);
             CREATE INDEX IF NOT EXISTS idx_clips_hash ON clips(file_hash);
             CREATE INDEX IF NOT EXISTS idx_batches_date ON batches(execution_date);
+            CREATE INDEX IF NOT EXISTS idx_drive_hash ON drive_synced_files(file_hash);
             """)
 
     def is_hash_uploaded(self, file_hash: str) -> Optional[Dict[str, Any]]:
@@ -287,6 +296,54 @@ class StateManager:
                 ON CONFLICT(pin_id) DO UPDATE SET status = excluded.status
                 """,
                 (pin_id, pin_url, video_url, now, status),
+            )
+
+    def is_drive_file_processed(self, drive_file_id: str) -> bool:
+        """Checks if a Google Drive file ID was already downloaded or archived."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT 1 FROM drive_synced_files WHERE drive_file_id = ?",
+                (drive_file_id,),
+            )
+            return cursor.fetchone() is not None
+
+    def record_drive_sync(
+        self, drive_file_id: str, file_hash: str, filename: str, status: str = "DOWNLOADED"
+    ) -> None:
+        """Records a Google Drive file downloaded into local inbox."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO drive_synced_files (drive_file_id, file_hash, filename, status, synced_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(drive_file_id) DO UPDATE SET
+                    file_hash = excluded.file_hash,
+                    filename = excluded.filename,
+                    status = excluded.status,
+                    synced_at = excluded.synced_at
+                """,
+                (drive_file_id, file_hash, filename, status, now),
+            )
+
+    def get_drive_file_id_by_hash(self, file_hash: str) -> Optional[str]:
+        """Looks up the Google Drive file ID matching a local SHA-256 hash."""
+        if not file_hash:
+            return None
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT drive_file_id FROM drive_synced_files WHERE file_hash = ? AND status = 'DOWNLOADED'",
+                (file_hash,),
+            )
+            row = cursor.fetchone()
+            return row["drive_file_id"] if row else None
+
+    def mark_drive_file_archived(self, drive_file_id: str) -> None:
+        """Marks a synced Google Drive file as ARCHIVED after moving it to YT-Uploaded."""
+        with self._get_connection() as conn:
+            conn.execute(
+                "UPDATE drive_synced_files SET status = 'ARCHIVED' WHERE drive_file_id = ?",
+                (drive_file_id,),
             )
 
     def log(self, batch_id: Optional[str], level: str, message: str) -> None:

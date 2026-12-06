@@ -62,6 +62,11 @@ class YTManagerConfig:
     pinterest_board_url: str = ""
     max_clip_duration_seconds: float = 120.0  # < 2 minutes for YouTube Shorts/reels
 
+    # Google Drive API Direct Sync Config
+    enable_drive_sync: bool = False
+    drive_inbox_folder: str = "YT-Inbox"
+    drive_uploaded_folder: str = "YT-Uploaded"
+
     # Creator First-Comment Config
     enable_creator_comment: bool = True
     creator_comment_template: str = ""
@@ -210,6 +215,9 @@ class YTManagerConfig:
             webhook_url=loaded_data.get("webhook_url", ""),
             pinterest_board_url=loaded_data.get("pinterest_board_url", ""),
             max_clip_duration_seconds=float(loaded_data.get("max_clip_duration_seconds", 120.0)),
+            enable_drive_sync=bool(loaded_data.get("enable_drive_sync", False)),
+            drive_inbox_folder=str(loaded_data.get("drive_inbox_folder", "YT-Inbox")),
+            drive_uploaded_folder=str(loaded_data.get("drive_uploaded_folder", "YT-Uploaded")),
             enable_creator_comment=bool(loaded_data.get("enable_creator_comment", True)),
             creator_comment_template=str(loaded_data.get("creator_comment_template", "")),
             enable_video_transformer=bool(loaded_data.get("enable_video_transformer", True)),
@@ -268,6 +276,9 @@ class YTManagerConfig:
                 "webhook_url": self.webhook_url,
                 "pinterest_board_url": self.pinterest_board_url,
                 "max_clip_duration_seconds": self.max_clip_duration_seconds,
+                "enable_drive_sync": self.enable_drive_sync,
+                "drive_inbox_folder": self.drive_inbox_folder,
+                "drive_uploaded_folder": self.drive_uploaded_folder,
                 "enable_creator_comment": self.enable_creator_comment,
                 "creator_comment_template": self.creator_comment_template,
                 "enable_video_transformer": self.enable_video_transformer,

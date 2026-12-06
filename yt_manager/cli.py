@@ -111,6 +111,12 @@ def cmd_status(args: argparse.Namespace, config: YTManagerConfig) -> int:
     print(f"Windows Task Status : {task_status}")
     pin_status = config.pinterest_board_url if config.pinterest_board_url else "Not Configured (Optional Mobile Source)"
     print(f"Pinterest Board     : {pin_status}")
+    drive_status = (
+        f"ENABLED (Folder: '{config.drive_inbox_folder}' -> '{config.drive_uploaded_folder}')"
+        if getattr(config, "enable_drive_sync", False)
+        else "DISABLED"
+    )
+    print(f"Google Drive Sync   : {drive_status}")
     comment_status = "ENABLED (Dynamic SEO & CTA Question)" if config.enable_creator_comment else "DISABLED"
     print(f"Creator First-Comment: {comment_status}")
     print(f"Inbox Directory     : {config.inbox_dir}")
@@ -556,6 +562,33 @@ def cmd_setup_ytdlp(args: argparse.Namespace, config: YTManagerConfig) -> int:
         return 1
 
 
+def cmd_sync_drive(args: argparse.Namespace, config: YTManagerConfig) -> int:
+    """Syncs video clips directly from Google Drive API into local inbox/."""
+    from .drive_sync import DriveSyncPermissionError, GoogleDriveSync
+    from .state import StateManager
+
+    state = StateManager(config.db_path)
+    drive_sync = GoogleDriveSync(config, state_manager=state)
+    count = getattr(args, "count", config.daily_clip_count)
+
+    print(f"\n[Drive Sync] Checking Google Drive folder '{config.drive_inbox_folder}'...")
+    try:
+        synced = drive_sync.sync_inbox(target_count=count)
+        if not synced:
+            print(f"[Drive Sync] No new videos found in '{config.drive_inbox_folder}'.")
+            return 0
+        print(f"[Drive Sync] Successfully downloaded {len(synced)} clip(s) into {config.inbox_dir}:")
+        for p in synced:
+            print(f"  - {p.name} ({p.stat().st_size / (1024 * 1024):.2f} MB)")
+        return 0
+    except DriveSyncPermissionError as e:
+        print(f"\n[Drive Sync] PERMISSION REQUIRED: {e}\n", file=sys.stderr)
+        return 1
+    except Exception as e:
+        print(f"\n[Drive Sync] ERROR: {e}\n", file=sys.stderr)
+        return 1
+
+
 def main() -> None:
     config = YTManagerConfig.load()
     config.save_default_settings()
@@ -622,6 +655,10 @@ def main() -> None:
     test_ai_parser = subparsers.add_parser("test-ai", help="Test AI Vision content understanding & on-screen text extraction on a video")
     test_ai_parser.add_argument("--clip", type=str, default="", help="Path to video file to inspect with AI")
 
+    # sync-drive
+    drive_parser = subparsers.add_parser("sync-drive", help="Sync video clips directly from Google Drive YT-Inbox")
+    drive_parser.add_argument("--count", type=int, default=2, help="Target number of clips to download (default 2)")
+
     args = parser.parse_args()
 
     dispatch = {
@@ -635,6 +672,7 @@ def main() -> None:
         "harvest": cmd_harvest,
         "setup-ytdlp": cmd_setup_ytdlp,
         "test-ai": cmd_test_ai,
+        "sync-drive": cmd_sync_drive,
     }
 
     handler = dispatch.get(args.command)
