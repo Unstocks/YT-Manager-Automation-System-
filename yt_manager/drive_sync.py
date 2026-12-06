@@ -63,7 +63,7 @@ class GoogleDriveSync:
         payload: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Executes an authenticated JSON request against Google Drive API v3."""
-        token = self.auth.get_valid_access_token()
+        token = self.auth.get_valid_drive_access_token()
         headers = {"Authorization": f"Bearer {token}"}
         data: Optional[bytes] = None
         if payload is not None:
@@ -183,7 +183,7 @@ class GoogleDriveSync:
             target_path = dest_dir / f"{stem}_{drive_file.file_id[:6]}{suffix}"
 
         tmp_path = dest_dir / f".{target_path.name}.tmp"
-        token = self.auth.get_valid_access_token()
+        token = self.auth.get_valid_drive_access_token()
         url = f"{DRIVE_FILES_URL}/{urllib.parse.quote(drive_file.file_id)}?alt=media"
         req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
 

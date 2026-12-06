@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from .auth import YOUTUBE_SCOPES, YouTubeAuthManager
+from .auth import DRIVE_SCOPES, YOUTUBE_SCOPES, YouTubeAuthManager
 from .config import YTManagerConfig
 from .detector import ClipDetector
 from .drive_sync import GoogleDriveSync
@@ -208,31 +208,56 @@ class SystemDoctor:
             report.add("CLOUD", "client_secrets.json", "FAIL", f"Missing: {self.config.client_secrets_path}")
 
         if not self.config.token_path.exists():
-            report.add("CLOUD", "token.json", "FAIL", "Missing — run 'python -m yt_manager auth'")
-            return
+            report.add("CLOUD", "YouTube token.json", "FAIL", "Missing — run 'python -m yt_manager auth'")
+        else:
+            try:
+                tok = json.loads(self.config.token_path.read_text(encoding="utf-8"))
+                granted = set(tok.get("scope", "").split())
+                missing_scopes = [s for s in YOUTUBE_SCOPES if s not in granted]
+                has_refresh = bool(tok.get("refresh_token"))
+                if missing_scopes:
+                    report.add(
+                        "CLOUD",
+                        "YouTube OAuth Scopes",
+                        "FAIL",
+                        f"Missing scopes: {missing_scopes}. Run 'python -m yt_manager auth'",
+                    )
+                else:
+                    report.add(
+                        "CLOUD",
+                        "YouTube OAuth Scopes",
+                        "PASS",
+                        f"All {len(YOUTUBE_SCOPES)} YouTube scopes granted | refresh_token={has_refresh}",
+                    )
+            except Exception as e:
+                report.add("CLOUD", "YouTube OAuth Scopes", "FAIL", f"Invalid token.json: {e}")
 
-        try:
-            tok = json.loads(self.config.token_path.read_text(encoding="utf-8"))
-            granted = set(tok.get("scope", "").split())
-            missing_scopes = [s for s in YOUTUBE_SCOPES if s not in granted]
-            has_refresh = bool(tok.get("refresh_token"))
-            if missing_scopes:
-                report.add(
-                    "CLOUD",
-                    "OAuth Scopes",
-                    "FAIL",
-                    f"Missing scopes: {missing_scopes}. Run 'python -m yt_manager auth'",
-                )
+        if self.config.enable_drive_sync:
+            drive_path = getattr(self.config, "drive_token_path", self.config.config_dir / "drive_token.json")
+            if not drive_path.exists():
+                report.add("CLOUD", "Drive OAuth Token", "FAIL", "Missing — run 'python -m yt_manager auth --drive'")
             else:
-                report.add(
-                    "CLOUD",
-                    "OAuth Scopes",
-                    "PASS",
-                    f"All {len(YOUTUBE_SCOPES)} scopes granted (drive + youtube) | refresh_token={has_refresh}",
-                )
-        except Exception as e:
-            report.add("CLOUD", "OAuth Scopes", "FAIL", f"Invalid token.json: {e}")
-            return
+                try:
+                    dtok = json.loads(drive_path.read_text(encoding="utf-8"))
+                    dgranted = set(dtok.get("scope", "").split())
+                    dmissing = [s for s in DRIVE_SCOPES if s not in dgranted]
+                    drefresh = bool(dtok.get("refresh_token"))
+                    if dmissing:
+                        report.add(
+                            "CLOUD",
+                            "Drive OAuth Scopes",
+                            "FAIL",
+                            f"Missing scopes: {dmissing}. Run 'python -m yt_manager auth --drive'",
+                        )
+                    else:
+                        report.add(
+                            "CLOUD",
+                            "Drive OAuth Scopes",
+                            "PASS",
+                            f"Drive scope granted | refresh_token={drefresh}",
+                        )
+                except Exception as e:
+                    report.add("CLOUD", "Drive OAuth Scopes", "FAIL", f"Invalid drive_token.json: {e}")
 
         # Live network checks (gracefully mark OFFLINE in sandboxed environments)
         auth = YouTubeAuthManager(self.config)

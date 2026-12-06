@@ -36,6 +36,11 @@ def cmd_run(args: argparse.Namespace, config: YTManagerConfig) -> int:
 def cmd_auth(args: argparse.Namespace, config: YTManagerConfig) -> int:
     auth_manager = YouTubeAuthManager(config)
     try:
+        if getattr(args, "drive", False):
+            drive_path = auth_manager.interactive_authenticate_drive(port=args.port)
+            print(f"\n[Auth] Google Drive Authenticated! Token saved at: {drive_path}\n")
+            return 0
+
         code = getattr(args, "code", None)
         if code:
             print("[Auth] Exchanging provided authorization code for tokens...")
@@ -622,6 +627,7 @@ def main() -> None:
     auth_parser = subparsers.add_parser("auth", help="Authenticate with Google OAuth 2.0 and verify channel")
     auth_parser.add_argument("--port", type=int, default=8080, help="Local port for OAuth callback (default 8080)")
     auth_parser.add_argument("--code", type=str, default="", help="Pass authorization code directly")
+    auth_parser.add_argument("--drive", action="store_true", help="Authenticate personal Google account for Google Drive sync")
 
     # test-upload
     test_parser = subparsers.add_parser("test-upload", help="Upload a single video clip to test the pipeline")

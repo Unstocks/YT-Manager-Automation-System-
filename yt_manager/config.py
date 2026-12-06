@@ -41,6 +41,7 @@ class YTManagerConfig:
     # API & OAuth Config
     client_secrets_path: Path = field(init=False)
     token_path: Path = field(init=False)
+    drive_token_path: Path = field(init=False)
     db_path: Path = field(init=False)
     privacy_status: str = "public"  # public | unlisted | private
     upload_chunk_size: int = 1024 * 1024 * 5  # 5 MB resumable chunks
@@ -131,6 +132,7 @@ class YTManagerConfig:
 
         self.client_secrets_path = self.config_dir / "client_secrets.json"
         self.token_path = self.config_dir / "token.json"
+        self.drive_token_path = self.config_dir / "drive_token.json"
         self.db_path = self.data_dir / "yt_manager.db"
 
         # Ensure directories exist

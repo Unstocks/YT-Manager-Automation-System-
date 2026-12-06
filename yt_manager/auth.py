@@ -27,6 +27,9 @@ YOUTUBE_SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube.readonly",
     "https://www.googleapis.com/auth/youtube.force-ssl",
+]
+
+DRIVE_SCOPES = [
     "https://www.googleapis.com/auth/drive",
 ]
 
@@ -114,20 +117,29 @@ class YouTubeAuthManager:
 
         return client_id, client_secret
 
-    def get_authorization_url(self, redirect_uri: str = "http://localhost:8080") -> str:
+    def get_authorization_url(
+        self,
+        redirect_uri: str = "http://localhost:8080",
+        scopes: Optional[list] = None,
+    ) -> str:
         """Constructs Google OAuth 2.0 consent URL."""
         client_id, _ = self._load_client_credentials()
         params = {
             "client_id": client_id,
             "redirect_uri": redirect_uri,
             "response_type": "code",
-            "scope": " ".join(YOUTUBE_SCOPES),
+            "scope": " ".join(scopes or YOUTUBE_SCOPES),
             "access_type": "offline",
             "prompt": "consent",
         }
         return f"{GOOGLE_AUTH_URL}?{urllib.parse.urlencode(params)}"
 
-    def exchange_code_for_token(self, code: str, redirect_uri: str = "http://localhost:8080") -> Dict[str, Any]:
+    def exchange_code_for_token(
+        self,
+        code: str,
+        redirect_uri: str = "http://localhost:8080",
+        token_path: Optional[Path] = None,
+    ) -> Dict[str, Any]:
         """Exchanges authorization code for access_token and refresh_token."""
         client_id, client_secret = self._load_client_credentials()
         data = urllib.parse.urlencode({
@@ -152,10 +164,12 @@ class YouTubeAuthManager:
         expires_in = token_data.get("expires_in", 3600)
         token_data["expires_at"] = time.time() + expires_in
 
-        self._save_token(token_data)
+        self._save_token(token_data, token_path=token_path)
         return token_data
 
-    def refresh_access_token(self, refresh_token: str) -> Dict[str, Any]:
+    def refresh_access_token(
+        self, refresh_token: str, token_path: Optional[Path] = None
+    ) -> Dict[str, Any]:
         """Fetches a fresh access token using the persistent refresh token."""
         client_id, client_secret = self._load_client_credentials()
         data = urllib.parse.urlencode({
@@ -175,17 +189,17 @@ class YouTubeAuthManager:
         with urllib.request.urlopen(req, timeout=30) as resp:
             refreshed = json.loads(resp.read().decode("utf-8"))
 
-        current_token = self._load_saved_token() or {}
+        current_token = self._load_saved_token(token_path=token_path) or {}
         current_token["access_token"] = refreshed["access_token"]
         current_token["expires_at"] = time.time() + refreshed.get("expires_in", 3600)
         if "refresh_token" in refreshed:
             current_token["refresh_token"] = refreshed["refresh_token"]
 
-        self._save_token(current_token)
+        self._save_token(current_token, token_path=token_path)
         return current_token
 
-    def _load_saved_token(self) -> Optional[Dict[str, Any]]:
-        token_file = self.config.token_path
+    def _load_saved_token(self, token_path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+        token_file = token_path or self.config.token_path
         if not token_file.exists():
             return None
         try:
@@ -194,34 +208,46 @@ class YouTubeAuthManager:
         except Exception:
             return None
 
-    def _save_token(self, token_data: Dict[str, Any]) -> None:
-        self.config.token_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.config.token_path, "w", encoding="utf-8") as f:
+    def _save_token(
+        self, token_data: Dict[str, Any], token_path: Optional[Path] = None
+    ) -> None:
+        target = token_path or self.config.token_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "w", encoding="utf-8") as f:
             json.dump(token_data, f, indent=4)
 
-    def get_valid_access_token(self) -> str:
-        """
-        Returns a valid access token. Automatically handles expiration and refreshes
-        transparently without prompting the user.
-        """
-        token = self._load_saved_token()
+    def _get_valid_token_for_path(self, token_path: Path, auth_hint: str) -> str:
+        """Shared token load/refresh helper for YouTube and Google Drive tokens."""
+        token = self._load_saved_token(token_path=token_path)
         if not token:
             raise RuntimeError(
-                f"No saved OAuth tokens found at {self.config.token_path}. "
-                "Run 'python -m yt_manager auth' to authenticate your YouTube channel."
+                f"No saved OAuth tokens found at {token_path}. "
+                f"Run '{auth_hint}' to authenticate."
             )
 
-        now = time.time()
         expires_at = token.get("expires_at", 0)
-
-        # If expired or expiring within 5 minutes, refresh
-        if now >= (expires_at - 300):
-            refresh_tok = token.get("refresh_token")
-            if not refresh_tok:
-                raise RuntimeError("Access token expired and no refresh_token is present. Re-authentication required.")
-            token = self.refresh_access_token(refresh_tok)
+        if time.time() > (expires_at - 120):
+            refresh_token = token.get("refresh_token")
+            if not refresh_token:
+                raise RuntimeError(
+                    f"Access token expired and no refresh_token is available. Re-run '{auth_hint}'."
+                )
+            token = self.refresh_access_token(refresh_token, token_path=token_path)
 
         return token["access_token"]
+
+    def get_valid_access_token(self) -> str:
+        """Returns a valid YouTube access token, transparently refreshing if needed."""
+        return self._get_valid_token_for_path(
+            self.config.token_path, "python -m yt_manager auth"
+        )
+
+    def get_valid_drive_access_token(self) -> str:
+        """Returns a valid Google Drive access token, transparently refreshing if needed."""
+        drive_path = getattr(self.config, "drive_token_path", self.config.config_dir / "drive_token.json")
+        return self._get_valid_token_for_path(
+            drive_path, "python -m yt_manager auth --drive"
+        )
 
     def verify_target_channel(self, access_token: Optional[str] = None) -> ChannelIdentity:
         """
@@ -313,3 +339,44 @@ class YouTubeAuthManager:
         identity = self.verify_target_channel()
         print(f"SUCCESS: Verified Channel: {identity.channel_title} (ID: {identity.channel_id})")
         return identity
+
+    def interactive_authenticate_drive(self, port: int = 8080) -> Path:
+        """
+        Authenticates the user's personal Google account for Google Drive API access
+        and stores tokens separately in config/drive_token.json.
+        """
+        redirect_uri = f"http://localhost:{port}"
+        auth_url = self.get_authorization_url(redirect_uri=redirect_uri, scopes=DRIVE_SCOPES)
+
+        OAuthCallbackHandler.server_auth_code = None
+        server = HTTPServer(("localhost", port), OAuthCallbackHandler)
+        server.timeout = 180
+
+        print("\n" + "=" * 65)
+        print("        YT MANAGER — GOOGLE DRIVE OAUTH 2.0 SETUP")
+        print("=" * 65)
+        print(f"Opening browser for Google Drive authorization:\n\n{auth_url}\n")
+        print("Select your personal Google account (NOT the YouTube Brand Account).")
+        print("Waiting for authorization callback on http://localhost:8080 (Timeout: 3 mins)...")
+
+        try:
+            webbrowser.open(auth_url)
+        except Exception:
+            pass
+
+        server.handle_request()
+        server.server_close()
+
+        code = OAuthCallbackHandler.server_auth_code
+        if not code:
+            print("\nDid not receive callback automatically.")
+            code = input("Please paste the 'code' parameter from the redirect URL here: ").strip()
+
+        if not code:
+            raise RuntimeError("Authorization aborted: No authorization code received.")
+
+        drive_path = getattr(self.config, "drive_token_path", self.config.config_dir / "drive_token.json")
+        print("Exchanging authorization code for Google Drive OAuth tokens...")
+        self.exchange_code_for_token(code, redirect_uri=redirect_uri, token_path=drive_path)
+        print(f"SUCCESS: Google Drive OAuth token saved to {drive_path}")
+        return drive_path

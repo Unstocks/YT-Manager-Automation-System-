@@ -36,7 +36,7 @@ class TestGoogleDriveSync(unittest.TestCase):
         self.config = YTManagerConfig(base_dir=self.temp_dir, enable_drive_sync=True)
         self.state = StateManager(self.config.db_path)
         self.mock_auth = MagicMock()
-        self.mock_auth.get_valid_access_token.return_value = "fake_access_token"
+        self.mock_auth.get_valid_drive_access_token.return_value = "fake_access_token"
         self.sync = GoogleDriveSync(
             self.config, auth_manager=self.mock_auth, state_manager=self.state
         )
