@@ -5,7 +5,9 @@ Uses system FFmpeg's built-in whisper.cpp filter to transcribe video audio local
 """
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -71,6 +73,15 @@ class AudioTranscriber:
             logger.warning(f"Audio extraction failed for {video_path.name}: {e}")
             return False
 
+    def _format_ffmpeg_filter_path(self, target_path: Path, cwd: Path) -> str:
+        """Formats a path for FFmpeg's -af filtergraph without unescaped Windows drive colons."""
+        try:
+            rel = os.path.relpath(str(target_path.resolve()), str(cwd.resolve()))
+            return rel.replace("\\", "/")
+        except ValueError:
+            # Different drive letter: double-escape drive colon for AVFilterGraph parser
+            return target_path.resolve().as_posix().replace(":", "\\\\:")
+
     def transcribe_with_ffmpeg_whisper(
         self, audio_wav: Path, output_txt: Path
     ) -> Optional[str]:
@@ -80,15 +91,15 @@ class AudioTranscriber:
             logger.warning("No whisper model found in models/ directory.")
             return None
 
-        # Format path for FFmpeg filter argument (escape backslashes and colons on Windows)
-        safe_model_path = str(model_path).replace("\\", "/").replace(":", "\\:")
-        safe_dest_path = str(output_txt).replace("\\", "/").replace(":", "\\:")
+        cwd = Path(__file__).resolve().parent.parent
+        safe_model_path = self._format_ffmpeg_filter_path(model_path, cwd)
+        safe_dest_path = self._format_ffmpeg_filter_path(output_txt, cwd)
 
         cmd = [
             "ffmpeg",
             "-y",
             "-i",
-            str(audio_wav),
+            str(audio_wav.resolve()),
             "-af",
             f"whisper=model={safe_model_path}:destination={safe_dest_path}:format=text:language=en",
             "-f",
@@ -96,12 +107,21 @@ class AudioTranscriber:
             "-",
         ]
         try:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=30)
+            res = subprocess.run(
+                cmd,
+                cwd=str(cwd),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=90,
+            )
             if output_txt.exists():
                 text = output_txt.read_text(encoding="utf-8", errors="ignore").strip()
                 if text:
                     logger.info(f"Local Whisper transcription successful: '{text[:80]}...'")
                     return text
+            if res.returncode != 0:
+                err_tail = res.stderr.decode("utf-8", errors="ignore")[-400:]
+                logger.warning(f"FFmpeg whisper exited with code {res.returncode}: {err_tail}")
         except Exception as e:
             logger.warning(f"FFmpeg whisper transcription failed: {e}")
 
@@ -113,8 +133,11 @@ class AudioTranscriber:
         Returns spoken transcript text or None if model missing / silent.
         """
         work = work_dir or video_path.parent
-        audio_wav = work / f"{video_path.stem}_audio.wav"
-        output_txt = work / f"{video_path.stem}_transcript.txt"
+        work.mkdir(parents=True, exist_ok=True)
+        # Use short ASCII-safe temp names to avoid Windows MAX_PATH or FFmpeg filter quote issues
+        short_id = hashlib.md5(video_path.name.encode("utf-8")).hexdigest()[:10]
+        audio_wav = work / f"whisper_{short_id}.wav"
+        output_txt = work / f"whisper_{short_id}.txt"
 
         if not self.extract_audio(video_path, audio_wav):
             return None
@@ -142,33 +165,48 @@ class AudioTranscriber:
             "Bernard Arnault": [r"\bbernard arnault\b", r"\blvmh\b", r"\blouis vuitton\b"],
             "Competitor Intelligence": [r"\bcompetitor\b", r"\bcompetitors\b", r"\banalyse\b", r"\bseo\b"],
             "Sales & Negotiation": [r"\bdeposit\b", r"\bnegotiat\b", r"\bclosing\b", r"\bclients?\b"],
+            "Pricing & Brand Perception": [r"\bprices?\b", r"\bperception\b", r"\bpackag(?:e|ing)\b", r"\bvaluable\b"],
+            "Trading & Risk Management": [r"\btraders?\b", r"\btrading\b", r"\brisk\b", r"\bgambling\b"],
+        }
+
+        abstract_topics = {
+            "Competitor Intelligence",
+            "Sales & Negotiation",
+            "Pricing & Brand Perception",
+            "Trading & Risk Management",
         }
 
         detected_entities: List[str] = []
         featured_brand = ""
+        primary_topic = ""
         for brand, patterns in entity_patterns.items():
             for pat in patterns:
                 if re.search(pat, cleaned, re.IGNORECASE):
                     detected_entities.append(brand)
-                    if not featured_brand:
+                    if not primary_topic:
+                        primary_topic = brand
+                    if not featured_brand and brand not in abstract_topics:
                         featured_brand = brand
                     break
 
         # Fallback entity
         if not detected_entities:
-            detected_entities = ["Business Strategy", "Unstocks"]
+            detected_entities = ["Business Strategy"]
+
+        entities_final = list(dict.fromkeys(detected_entities + ["Unstocks"]))
 
         # Topic & Hook determination
         first_sentence = lines[0] if lines else cleaned[:80]
         hook = first_sentence[:80]
+        topic_label = featured_brand or primary_topic or "Business Strategy"
 
         return {
-            "subject": featured_brand or hook,
-            "central_topic": f"{featured_brand or 'Business Strategy'}: {hook}",
+            "subject": topic_label if primary_topic else hook,
+            "central_topic": f"{topic_label}: {hook}" if topic_label != hook else hook,
             "featured_brand": featured_brand,
             "strategic_moat": "Brand Identity & Execution Moat",
             "spoken_dialogue": cleaned,
-            "entities": detected_entities + ["Unstocks"],
+            "entities": entities_final,
             "intended_audience": "Founders, Brand Builders, Operators, Marketers",
             "main_takeaway": cleaned[:120] if len(cleaned) <= 120 else f"{cleaned[:117]}...",
             "category_id": "27",
