@@ -589,6 +589,16 @@ def cmd_sync_drive(args: argparse.Namespace, config: YTManagerConfig) -> int:
         return 1
 
 
+def cmd_doctor(args: argparse.Namespace, config: YTManagerConfig) -> int:
+    """Runs a full end-to-end diagnostic of tools, wirings, DB, cloud auth, and scheduler."""
+    from .doctor import SystemDoctor, format_doctor_report
+
+    doc = SystemDoctor(config)
+    report = doc.run_all_checks()
+    print("\n" + format_doctor_report(report) + "\n")
+    return 0 if report.fail_count == 0 else 1
+
+
 def main() -> None:
     config = YTManagerConfig.load()
     config.save_default_settings()
@@ -659,6 +669,9 @@ def main() -> None:
     drive_parser = subparsers.add_parser("sync-drive", help="Sync video clips directly from Google Drive YT-Inbox")
     drive_parser.add_argument("--count", type=int, default=2, help="Target number of clips to download (default 2)")
 
+    # doctor
+    subparsers.add_parser("doctor", help="Audit all tools, root wirings, OAuth scopes, DB, and Windows Scheduler")
+
     args = parser.parse_args()
 
     dispatch = {
@@ -673,6 +686,7 @@ def main() -> None:
         "setup-ytdlp": cmd_setup_ytdlp,
         "test-ai": cmd_test_ai,
         "sync-drive": cmd_sync_drive,
+        "doctor": cmd_doctor,
     }
 
     handler = dispatch.get(args.command)
