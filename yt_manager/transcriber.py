@@ -9,6 +9,7 @@ import hashlib
 import logging
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -26,6 +27,48 @@ class AudioTranscriber:
         base_dir = Path(__file__).resolve().parent.parent
         self.models_dir = models_dir or (base_dir / "models")
         self.preferred_model = self._find_model()
+        self._whisper_ffmpeg: Optional[str] = None
+
+    def _find_whisper_ffmpeg(self) -> str:
+        """Finds an FFmpeg binary compiled with --enable-whisper (handles stale PATH sessions)."""
+        if self._whisper_ffmpeg:
+            return self._whisper_ffmpeg
+
+        candidates: List[str] = []
+        which_ffmpeg = shutil.which("ffmpeg")
+        if which_ffmpeg:
+            candidates.append(which_ffmpeg)
+
+        winget_pkg_root = Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Packages"
+        if winget_pkg_root.exists():
+            for exe in sorted(winget_pkg_root.glob("Gyan.FFmpeg*/*/bin/ffmpeg.exe"), reverse=True):
+                candidates.append(str(exe))
+
+        winget_link = Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe"
+        if winget_link.exists():
+            candidates.append(str(winget_link))
+
+        seen = set()
+        for cand in candidates:
+            if cand in seen:
+                continue
+            seen.add(cand)
+            try:
+                res = subprocess.run(
+                    [cand, "-hide_banner", "-filters"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=5,
+                )
+                if res.returncode == 0 and " whisper " in res.stdout:
+                    self._whisper_ffmpeg = cand
+                    return cand
+            except Exception:
+                continue
+
+        self._whisper_ffmpeg = which_ffmpeg or "ffmpeg"
+        return self._whisper_ffmpeg
 
     def _find_model(self) -> Optional[Path]:
         """Finds the best available whisper model in models_dir."""
@@ -94,9 +137,10 @@ class AudioTranscriber:
         cwd = Path(__file__).resolve().parent.parent
         safe_model_path = self._format_ffmpeg_filter_path(model_path, cwd)
         safe_dest_path = self._format_ffmpeg_filter_path(output_txt, cwd)
+        ffmpeg_bin = self._find_whisper_ffmpeg()
 
         cmd = [
-            "ffmpeg",
+            ffmpeg_bin,
             "-y",
             "-i",
             str(audio_wav.resolve()),
